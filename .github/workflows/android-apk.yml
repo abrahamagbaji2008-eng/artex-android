@@ -44,7 +44,14 @@ jobs:
           test -s assets/pg/lib/postgresql/dict_snowball.so
           test -s assets/pg/share/postgresql/postgres.bki
           echo "Required PostgreSQL asset files are present."
-          file assets/pg/initdb assets/pg/postgres assets/pg/psql assets/pg/lib/libpq.so
+          for binary in assets/pg/initdb assets/pg/postgres assets/pg/psql assets/pg/lib/libpq.so; do
+            readelf -h "$binary" | grep -q "AArch64" || {
+              echo "Unexpected ELF architecture: $binary" >&2
+              exit 1
+            }
+            echo "ELF dependencies for $binary:"
+            readelf -d "$binary" | grep NEEDED || true
+          done
 
       - name: Create temporary CI signing key
         run: |
@@ -55,13 +62,12 @@ jobs:
             -dname "CN=ARTEX CI temporary"
 
       - name: Build APK
-        env:
-          ANDROID_SDK: ${{ env.ANDROID_SDK_ROOT }}
-          ARTEX_KEYSTORE: keys/ci.keystore
-          ARTEX_KS_PASS: ci-build-only
-          ARTEX_KEY_PASS: ci-build-only
         run: |
           chmod +x scripts/build_apk.sh
+          ANDROID_SDK="$ANDROID_HOME" \
+          ARTEX_KEYSTORE=keys/ci.keystore \
+          ARTEX_KS_PASS=ci-build-only \
+          ARTEX_KEY_PASS=ci-build-only \
           sh scripts/build_apk.sh dist/ARTEX-Mobile.apk
 
       - name: Verify APK structure, alignment, and signature
