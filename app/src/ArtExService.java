@@ -1,10 +1,12 @@
 package com.artex.mobile;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.StatFs;
 import android.util.Log;
 
 import java.io.File;
@@ -164,27 +166,47 @@ public class ArtExService {
 
     private void boot(StatusListener l) {
         try {
+            logDeviceResources();
             status(l, "准备运行文件…");
             ensureExtracted(l);
             status(l, "检查数据库…");
             initDbIfNeeded(l);
             status(l, "启动 PostgreSQL…");
             startPostgres(l);
-            // 自检和 Python 自装都放后台：diagnoseTools 要对 5 个工具各跑一次
-            // -h 探活（每个最多等 3 秒）+ bash 再等 5 秒，最坏情况干等 20 秒，
-            // 压在启动主链路上等于每次开机都慢半拍。它们只写日志，不影响启动。
+            status(l, "Starting backend...");
+            startBackend(l);
+            status(l, "Preparing interface...");
+            waitForUi(l);
+            // Defer optional diagnostics and Python package installation until the
+            // UI is available. This reduces CPU/RAM contention during first launch.
             runInBackground(this::diagnoseTools, "tools-diag");
             installPyTools();
-            status(l, "启动服务…");
-            startBackend(l);
-            status(l, "准备界面…");
-            waitForUi(l);
         } catch (Exception e) {
             Log.e(TAG, "boot failed", e);
             final String msg = e.getMessage() == null ? e.toString() : e.getMessage();
             // listener 可以为 null（备份/恢复后重启服务时没有界面监听），
             // 不判空会直接 NPE 把整个进程带崩
             if (l != null) mainHandler.post(() -> l.onError(msg));
+        }
+    }
+
+    /** Record memory and free-space headroom before extracting the large runtime. */
+    private void logDeviceResources() {
+        try {
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            if (am != null) {
+                am.getMemoryInfo(mi);
+                Log.i(TAG, "Device memory: total=" + (mi.totalMem / 1048576)
+                        + "MiB, available=" + (mi.availMem / 1048576)
+                        + "MiB, lowMemory=" + mi.lowMemory);
+            }
+            StatFs stat = new StatFs(appDir.getAbsolutePath());
+            Log.i(TAG, "App storage: available="
+                    + (stat.getAvailableBytes() / 1048576) + "MiB, total="
+                    + (stat.getTotalBytes() / 1048576) + "MiB");
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not read device resource headroom", t);
         }
     }
 
@@ -1031,7 +1053,7 @@ public class ArtExService {
         // 300 秒：后端含自动重试（PG 恢复期），耐心等
         for (int i = 0; i < 300 && !stopping.get(); i++) {
             if (portReady()) {
-                mainHandler.post(l::onReady);
+                if (l != null) mainHandler.post(l::onReady);
                 return;
             }
             try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
