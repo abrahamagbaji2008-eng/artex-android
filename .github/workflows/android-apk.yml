@@ -1,0 +1,81 @@
+name: Android APK build
+
+on:
+  push:
+    branches: [main, device-compatibility-audit]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Validate required PostgreSQL assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s assets/pg/initdb
+          test -s assets/pg/postgres
+          test -s assets/pg/psql
+          test -s assets/pg/lib/libpq.so
+          test -s assets/pg/lib/postgresql/dict_snowball.so
+          test -s assets/pg/share/postgresql/postgres.bki
+          echo "Required PostgreSQL asset files are present."
+          file assets/pg/initdb assets/pg/postgres assets/pg/psql assets/pg/lib/libpq.so
+
+      - name: Create temporary CI signing key
+        run: |
+          mkdir -p keys
+          keytool -genkeypair -keystore keys/ci.keystore -alias artex-ci \
+            -keyalg RSA -keysize 2048 -validity 2 \
+            -storepass ci-build-only -keypass ci-build-only \
+            -dname "CN=ARTEX CI temporary"
+
+      - name: Build APK
+        env:
+          ANDROID_SDK: ${{ env.ANDROID_SDK_ROOT }}
+          ARTEX_KEYSTORE: keys/ci.keystore
+          ARTEX_KS_PASS: ci-build-only
+          ARTEX_KEY_PASS: ci-build-only
+        run: |
+          chmod +x scripts/build_apk.sh
+          sh scripts/build_apk.sh dist/ARTEX-Mobile.apk
+
+      - name: Verify APK structure, alignment, and signature
+        run: |
+          set -euo pipefail
+          test -s dist/ARTEX-Mobile.apk
+          "$ANDROID_SDK_ROOT/build-tools/34.0.0/zipalign" -c -v 4 dist/ARTEX-Mobile.apk
+          "$ANDROID_SDK_ROOT/build-tools/34.0.0/apksigner" verify --verbose dist/ARTEX-Mobile.apk
+          ls -lh dist/ARTEX-Mobile.apk
+
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARTEX-Android-test-APK
+          path: dist/ARTEX-Mobile.apk
+          if-no-files-found: error
+          retention-days: 14
